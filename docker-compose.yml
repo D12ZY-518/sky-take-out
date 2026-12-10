@@ -5,7 +5,7 @@
 # 停止：  docker compose down          （保留 MySQL 数据卷）
 # 清库重来：docker compose down -v       （删除数据卷，MySQL 会重新执行 sky-take-out.sql）
 #
-# 端口：宿主 8080=Java（含 ai-chat.html 测试页）、8000=Python Agent（仅本机联调）、
+# 端口：宿主 8080=Java（含 service-agent.html 演示页）、8000=Python Agent（仅本机联调）、
 #       3307=容器 MySQL（本机 3306 已被宿主机 MySQL 占用）、6379=Redis
 
 name: sky-take-out

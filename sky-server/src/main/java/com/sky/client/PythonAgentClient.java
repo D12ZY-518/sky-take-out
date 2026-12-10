@@ -21,7 +21,7 @@ import lombok.extern.slf4j.Slf4j;
 
 /**
  * Python Agent 服务 HTTP 客户端：Java → POST {python}/agent/chat。
- * 用 JDK 自带 java.net.http.HttpClient（与 AiAssistantServiceImpl 同款，不引额外依赖）。
+ * 用 JDK 自带 java.net.http.HttpClient（不引额外依赖）。
  *
  * 【学习要点】
  * 1. 技术选型：Spring 有 RestTemplate(老化)/WebClient(需 webflux 依赖)/OpenFeign(需注册中心)，

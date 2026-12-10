@@ -18,7 +18,7 @@ flowchart LR
   J --> C[(Redis：Java 业务缓存)]
 ```
 
-Java 还提供独立的 AI 点餐助手 `/user/ai/chat`：它使用菜单快照、Redis 会话与后端业务校验；它和 Python 售后 Agent 是两条不同的实现路径。Python Agent 的四个工具为 `query_orders`、`query_order_detail`、`create_ticket`、`query_faq`。订单和工单以 Java/MySQL 为事实来源；FAQ 来自仓库的规则数据与 Chroma 索引。
+Python Agent 的五个工具为 `query_orders`、`query_order_detail`、`create_ticket`、`query_ticket`、`query_faq`；其中 `query_ticket` 让"建单 → 查单"在对话内闭环。订单和工单以 Java/MySQL 为事实来源；FAQ 来自仓库的规则数据与 Chroma 索引。
 
 主要目录：
 
