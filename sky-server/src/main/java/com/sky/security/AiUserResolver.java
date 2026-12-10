@@ -25,12 +25,12 @@ public class AiUserResolver {
     private static final Long DEMO_USER_ID = 1L;
 
     private final JwtProperties jwtProperties;
-    private final boolean demoEnabled;
+    private final boolean anonymousDemoEnabled;
 
     public AiUserResolver(JwtProperties jwtProperties,
-                          @Value("${sky.ai.demo-enabled:false}") boolean demoEnabled) {
+                          @Value("${sky.ai.anonymous-demo-enabled:false}") boolean anonymousDemoEnabled) {
         this.jwtProperties = jwtProperties;
-        this.demoEnabled = demoEnabled;
+        this.anonymousDemoEnabled = anonymousDemoEnabled;
     }
 
     public Long resolve(HttpServletRequest request) {
@@ -38,7 +38,7 @@ public class AiUserResolver {
 
         // 1. 没带 token：仅开发演示模式可以降级到固定演示用户。
         if (token == null || token.trim().isEmpty()) {
-            if (demoEnabled) {
+            if (anonymousDemoEnabled) {
                 return DEMO_USER_ID;
             }
             throw new UserNotLoginException("请先登录后再使用 AI 服务");

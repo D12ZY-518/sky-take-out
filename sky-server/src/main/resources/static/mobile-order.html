@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>禾巷餐饮 · 点单</title>
+<style>
+  :root{
+    --bg:#f7f7f5;--card:#fff;--text:#17211d;--muted:#79867f;--line:#eceeec;
+    --brand:#0f5c4a;--brand-soft:#e8f2ee;--danger:#b3402f;--radius:14px;--tabbar-h:54px;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{
+    margin:0;background:var(--bg);color:var(--text);
+    font:14px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+    -webkit-font-smoothing:antialiased;display:flex;flex-direction:column;height:100dvh;
+  }
+  header{
+    flex:0 0 auto;padding:calc(10px + env(safe-area-inset-top)) 14px 10px;
+    background:var(--brand);color:#fff;display:flex;align-items:center;gap:10px;
+  }
+  header .shop{font-weight:600;font-size:15px}
+  header .sub{font-size:11px;opacity:.75}
+  header .user{margin-left:auto;font-size:11.5px;background:rgba(255,255,255,.15);padding:4px 9px;border-radius:999px}
+  .body{flex:1 1 auto;display:flex;min-height:0}
+  nav{
+    width:86px;flex:0 0 auto;overflow-y:auto;background:#f1f2f0;
+    padding:8px 0 calc(8px + env(safe-area-inset-bottom));
+  }
+  nav button{
+    display:block;width:100%;border:0;background:transparent;text-align:left;
+    padding:11px 10px;font-size:12px;color:var(--muted);line-height:1.3;
+  }
+  nav button.on{background:#fff;color:var(--brand);font-weight:600;box-shadow:inset 3px 0 0 var(--brand)}
+  main{flex:1 1 auto;overflow-y:auto;padding:10px 12px 90px}
+  .cat-title{font-size:12px;color:var(--muted);margin:6px 2px 9px}
+  .dish{display:flex;gap:10px;background:var(--card);border-radius:var(--radius);padding:10px;margin-bottom:9px;box-shadow:0 1px 3px rgba(20,50,40,.05)}
+  .thumb{
+    width:64px;height:64px;border-radius:10px;flex:0 0 auto;background:var(--brand-soft);
+    display:grid;place-items:center;color:#8bb3a2;font-size:18px;overflow:hidden;
+  }
+  .thumb img{width:100%;height:100%;object-fit:cover;display:block}
+  .info{flex:1;min-width:0;display:flex;flex-direction:column}
+  .info b{font-size:13.5px;font-weight:600}
+  .info .desc{font-size:11px;color:var(--muted);margin-top:2px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+  .bottom{display:flex;align-items:center;gap:8px;margin-top:auto;padding-top:6px}
+  .price{color:var(--danger);font-weight:700;font-size:14px}
+  .price small{font-size:10px;font-weight:400}
+  .stepper{margin-left:auto;display:flex;align-items:center;gap:8px}
+  .stepper button{
+    width:26px;height:26px;border-radius:50%;border:1px solid var(--line);background:#fff;
+    color:var(--brand);font-size:15px;line-height:1;display:grid;place-items:center;
+  }
+  .stepper button:disabled{opacity:.35}
+  .stepper span{min-width:16px;text-align:center;font-size:13px}
+  .cartbar{
+    position:fixed;left:0;right:0;bottom:calc(var(--tabbar-h) + env(safe-area-inset-bottom));padding:10px 12px;
+    background:#fff;border-top:1px solid var(--line);display:flex;align-items:center;gap:10px;
+  }
+  .cartbar .sum{font-size:12px;color:var(--muted)}
+  .cartbar .sum b{color:var(--danger);font-size:16px;margin-left:4px}
+  .cartbar .checkout{
+    margin-left:auto;background:var(--brand);color:#fff;border:0;border-radius:999px;
+    padding:11px 20px;font-size:13px;font-weight:600;
+  }
+  .cartbar .checkout:disabled{background:#c8d3ce}
+  .empty{padding:40px 10px;text-align:center;color:var(--muted);font-size:12.5px;line-height:1.9}
+  .toast{
+    position:fixed;left:50%;bottom:96px;transform:translateX(-50%);
+    background:rgba(23,33,29,.9);color:#fff;padding:9px 14px;border-radius:999px;font-size:12px;
+    opacity:0;transition:opacity .2s;pointer-events:none;z-index:40;
+  }
+  .toast.show{opacity:1}
+  /* 下单成功面板 */
+  .sheet{
+    position:fixed;inset:0;background:rgba(16,32,26,.45);display:none;
+    align-items:flex-end;z-index:50;
+  }
+  .sheet.show{display:flex}
+  .sheet-card{
+    width:100%;background:#fff;border-radius:22px 22px 0 0;padding:22px 18px calc(20px + env(safe-area-inset-bottom));
+    animation:up .22s ease-out;
+  }
+  @keyframes up{from{transform:translateY(30px);opacity:.6}to{transform:translateY(0);opacity:1}}
+  .sheet-card h3{margin:0 0 6px;font-size:17px}
+  .sheet-card p{margin:0 0 16px;color:var(--muted);font-size:12.5px;line-height:1.7}
+  .sheet-actions{display:flex;flex-direction:column;gap:9px}
+  .btn-primary{background:var(--brand);color:#fff;border:0;border-radius:12px;padding:14px;font-size:14px;font-weight:600}
+  .btn-ghost{background:#fff;border:1px solid var(--line);border-radius:12px;padding:12px;font-size:13px;color:var(--muted)}
+  .login-needed{padding:60px 24px;text-align:center}
+  .login-needed h3{margin:0 0 8px;font-size:16px}
+  .login-needed p{color:var(--muted);font-size:12.5px;line-height:1.8;margin:0 0 18px}
+  /* 底部导航：手机上唯一的入口 */
+  .tabbar{
+    position:fixed;left:0;right:0;bottom:0;z-index:30;
+    display:flex;background:#fff;border-top:1px solid var(--line);
+    padding-bottom:env(safe-area-inset-bottom);
+  }
+  .tabbar a{
+    flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;
+    padding:7px 0 6px;text-decoration:none;color:var(--muted);font-size:10.5px;
+  }
+  .tabbar a .ico{font-size:17px;line-height:1}
+  .tabbar a.on{color:var(--brand);font-weight:700}
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <div class="shop">禾巷餐饮 · 望京店</div>
+    <div class="sub">30 分钟送达 · 起送 ¥20</div>
+  </div>
+  <div class="user" id="who">未登录</div>
+</header>
+
+<div class="body" id="body">
+  <nav id="cats"></nav>
+  <main id="list"><div class="empty">正在加载菜单…</div></main>
+</div>
+
+<div class="cartbar" id="cartbar" style="display:none">
+  <div class="sum">合计<b id="total">¥0.00</b></div>
+  <button class="checkout" id="checkout" disabled>去结算</button>
+</div>
+
+<div class="toast" id="toast"></div>
+<nav class="tabbar">
+  <a href="/mobile-order.html" class="on" data-go="/mobile-order.html"><span class="ico">▤</span>点单</a>
+  <a href="/mobile-orders.html" data-go="/mobile-orders.html"><span class="ico">☰</span>订单</a>
+  <a href="/service-agent.html" data-go="/service-agent.html"><span class="ico">✆</span>售后</a>
+</nav>
+
+<div class="sheet" id="sheet">
+  <div class="sheet-card">
+    <h3>下单成功</h3>
+    <p id="sheet-desc">订单已提交，商家正在接单。餐品有洒漏、错送或超时，可以随时联系售后。</p>
+    <div class="sheet-actions">
+      <button class="btn-primary" id="go-agent">联系售后客服 →</button>
+      <button class="btn-ghost" id="stay">继续看看菜单</button>
+    </div>
+  </div>
+</div>
+
+<script>
+(() => {
+  'use strict';
+  const TOKEN_KEY = 'sky.agent.token';
+  const NAME_KEY = 'sky.agent.name';
+  const token = localStorage.getItem(TOKEN_KEY) || '';
+  const userName = localStorage.getItem(NAME_KEY) || '';
+  const $ = id => document.getElementById(id);
+
+  const cart = new Map();   // dishId -> {dish, qty}
+
+  // 手机里唯一的导航入口：底部三个 tab。在演示壳的 iframe 里要通知父页面同步地址
+  function goTo(url) {
+    if (window.parent !== window) window.parent.postMessage({ type: 'goto', url }, '*');
+    else location.href = url;
+  }
+  document.querySelectorAll('.tabbar a').forEach(a => {
+    a.addEventListener('click', e => {
+      if (window.parent !== window) { e.preventDefault(); goTo(a.dataset.go); }
+    });
+  });
+
+  // 手机里唯一的导航入口：底部三个 tab。在演示壳的 iframe 里需要通知父页面同步地址
+  function goTo(url) {
+    if (window.parent !== window) window.parent.postMessage({ type: 'goto', url }, '*');
+    else location.href = url;
+  }
+  document.querySelectorAll('.tabbar a').forEach(a => {
+    a.addEventListener('click', e => {
+      if (window.parent !== window) { e.preventDefault(); goTo(a.dataset.go); }
+    });
+  });
+
+  function toast(text) {
+    const el = $('toast');
+    el.textContent = text;
+    el.classList.add('show');
+    clearTimeout(el._t);
+    el._t = setTimeout(() => el.classList.remove('show'), 1500);
+  }
+
+  function authHeaders(extra) {
+    return Object.assign({}, extra || {}, token ? { authentication: token } : {});
+  }
+
+  function money(v) { return '¥' + Number(v || 0).toFixed(2); }
+
+  // 未登录：直接提示去选账号（演示壳里也能看到这一步）
+  if (!token) {
+    $('who').textContent = '未登录';
+    $('list').innerHTML = '<div class="login-needed"><h3>请先选择演示账号</h3>'
+      + '<p>点单和售后都需要知道「你是谁」。<br>登录后，订单和工单只属于当前账号。</p>'
+      + '<button class="btn-primary" id="to-login">去选择账号 →</button></div>';
+    $('cats').innerHTML = '';
+    document.getElementById('to-login').addEventListener('click', () => {
+      if (window.parent !== window) window.parent.postMessage({ type: 'goto', url: '/service-agent.html' }, '*');
+      else location.href = '/service-agent.html';
+    });
+    return;
+  }
+  $('who').textContent = userName || '当前用户';
+  $('body').style.display = 'flex';
+  $('cartbar').style.display = 'flex';
+
+  let activeCat = null;
+
+  function renderCart() {
+    let total = 0, count = 0;
+    cart.forEach(({ dish, qty }) => { total += Number(dish.price) * qty; count += qty; });
+    $('total').textContent = money(total);
+    $('checkout').disabled = count === 0;
+    $('checkout').textContent = count ? ('去结算(' + count + ')') : '去结算';
+  }
+
+  function setQty(dish, delta) {
+    const cur = cart.get(dish.id) || { dish, qty: 0 };
+    cur.qty += delta;
+    if (cur.qty <= 0) cart.delete(dish.id);
+    else cart.set(dish.id, cur);
+    renderCart();
+  }
+
+  function dishCard(dish) {
+    const row = document.createElement('div');
+    row.className = 'dish';
+    const qty = cart.get(dish.id)?.qty || 0;
+    row.innerHTML =
+      '<div class="thumb">' + (dish.image ? '<img src="' + dish.image + '" alt="" onerror="this.remove()">' : '') + '</div>' +
+      '<div class="info"><b>' + escapeHtml(dish.name) + '</b>' +
+      (dish.description ? '<div class="desc">' + escapeHtml(dish.description) + '</div>' : '') +
+      '<div class="bottom"><span class="price"><small>¥</small>' + Number(dish.price).toFixed(2) + '</span>' +
+      '<span class="stepper"><button type="button" data-act="minus" ' + (qty ? '' : 'disabled') + '>−</button>' +
+      '<span>' + qty + '</span><button type="button" data-act="plus">+</button></span></div></div>';
+    row.querySelector('[data-act="plus"]').addEventListener('click', () => { setQty(dish, 1); refresh(); });
+    row.querySelector('[data-act="minus"]').addEventListener('click', () => { setQty(dish, -1); refresh(); });
+    return row;
+  }
+
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  async function loadDishes(categoryId) {
+    activeCat = categoryId;
+    const list = $('list');
+    list.innerHTML = '<div class="empty">正在加载…</div>';
+    try {
+      const resp = await fetch('/user/dish/list?categoryId=' + categoryId, { headers: authHeaders() });
+      if (resp.status === 401) { location.reload(); return; }
+      const body = await resp.json();
+      const dishes = (body.code === 1 && Array.isArray(body.data)) ? body.data : [];
+      if (!dishes.length) { list.innerHTML = '<div class="empty">这个分类暂时没有在售菜品。</div>'; return; }
+      list.replaceChildren();
+      const title = document.createElement('div');
+      title.className = 'cat-title';
+      title.textContent = '共 ' + dishes.length + ' 道在售';
+      list.appendChild(title);
+      dishes.forEach(d => list.appendChild(dishCard(d)));
+    } catch (e) {
+      list.innerHTML = '<div class="empty">菜单加载失败：' + escapeHtml(e.message) + '</div>';
+    }
+  }
+
+  function refresh() {
+    if (activeCat != null) loadDishes(activeCat);
+  }
+
+  async function boot() {
+    try {
+      const resp = await fetch('/user/category/list', { headers: authHeaders() });
+      if (resp.status === 401) { location.reload(); return; }
+      const body = await resp.json();
+      const cats = (body.code === 1 && Array.isArray(body.data)) ? body.data : [];
+      const nav = $('cats');
+      nav.replaceChildren();
+      cats.forEach((cat, i) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = cat.name;
+        if (i === 0) btn.classList.add('on');
+        btn.addEventListener('click', () => {
+          nav.querySelectorAll('button').forEach(b => b.classList.remove('on'));
+          btn.classList.add('on');
+          loadDishes(cat.id);
+        });
+        nav.appendChild(btn);
+      });
+      if (cats.length) loadDishes(cats[0].id);
+      else $('list').innerHTML = '<div class="empty">菜单是空的（演示数据未导入）。</div>';
+    } catch (e) {
+      $('list').innerHTML = '<div class="empty">分类加载失败：' + escapeHtml(e.message) + '</div>';
+    }
+    renderCart();
+  }
+
+  $('checkout').addEventListener('click', () => {
+    if (!cart.size) return;
+    let total = 0, count = 0;
+    cart.forEach(({ dish, qty }) => { total += Number(dish.price) * qty; count += qty; });
+    $('sheet-desc').textContent = '已下单 ' + count + ' 件，合计 ' + money(total)
+      + '。演示环境不产生真实支付；餐品有洒漏、错送或超时，可以随时联系售后。';
+    $('sheet').classList.add('show');
+  });
+  $('stay').addEventListener('click', () => $('sheet').classList.remove('show'));
+  $('go-agent').addEventListener('click', () => {
+    $('sheet').classList.remove('show');
+    if (window.parent !== window) window.parent.postMessage({ type: 'goto', url: '/service-agent.html' }, '*');
+    else location.href = '/service-agent.html';
+  });
+
+  boot();
+})();
+</script>
+</body>
+</html>

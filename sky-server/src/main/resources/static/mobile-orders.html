@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>禾巷餐饮 · 我的订单</title>
+<style>
+  :root{
+    --bg:#f7f7f5;--card:#fff;--text:#17211d;--muted:#79867f;--line:#eceeec;
+    --brand:#0f5c4a;--brand-soft:#e8f2ee;--danger:#b3402f;--radius:14px;
+    --tabbar-h:54px;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{
+    margin:0;background:var(--bg);color:var(--text);
+    font:14px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+    -webkit-font-smoothing:antialiased;display:flex;flex-direction:column;height:100dvh;
+  }
+  header{
+    flex:0 0 auto;padding:calc(12px + env(safe-area-inset-top)) 16px 12px;
+    background:var(--brand);color:#fff;display:flex;align-items:center;gap:10px;
+  }
+  header .title{font-weight:600;font-size:15px}
+  header .user{margin-left:auto;font-size:11.5px;background:rgba(255,255,255,.15);padding:4px 9px;border-radius:999px}
+  main{flex:1 1 auto;overflow-y:auto;padding:12px 12px calc(var(--tabbar-h) + 18px + env(safe-area-inset-bottom))}
+
+  .order{
+    background:var(--card);border-radius:var(--radius);padding:14px;margin-bottom:11px;
+    box-shadow:0 1px 3px rgba(20,50,40,.05);
+  }
+  .order-top{display:flex;align-items:center;gap:8px}
+  .order-top .no{font-size:12px;color:var(--muted)}
+  .status{
+    margin-left:auto;font-size:11.5px;padding:3px 9px;border-radius:999px;
+    background:var(--brand-soft);color:var(--brand);font-weight:600;
+  }
+  .status.s5{background:#eef1f0;color:#6d7b74}
+  .status.s6,.status.s7{background:#fbeeee;color:var(--danger)}
+  .dishes{margin:10px 0 0;font-size:12.5px;color:#4c5f57;line-height:1.7}
+  .meta{display:flex;align-items:center;gap:10px;margin-top:10px;padding-top:10px;border-top:1px solid var(--line)}
+  .meta .time{font-size:11px;color:var(--muted)}
+  .meta .amount{margin-left:auto;font-size:12px;color:var(--muted)}
+  .meta .amount b{color:var(--danger);font-size:15px;margin-left:3px}
+  .actions{display:flex;gap:8px;margin-top:11px}
+  .actions button{
+    flex:1;border-radius:10px;padding:9px;font-size:12.5px;border:1px solid var(--line);
+    background:#fff;color:var(--muted);
+  }
+  .actions button.primary{background:var(--brand);border-color:var(--brand);color:#fff;font-weight:600}
+  .empty{padding:60px 20px;text-align:center;color:var(--muted);font-size:13px;line-height:2}
+  .empty b{display:block;color:var(--text);font-size:15px;margin-bottom:6px}
+  .login-needed{padding:60px 24px;text-align:center}
+  .login-needed h3{margin:0 0 8px;font-size:16px}
+  .login-needed p{color:var(--muted);font-size:12.5px;line-height:1.8;margin:0 0 18px}
+  .btn-primary{background:var(--brand);color:#fff;border:0;border-radius:12px;padding:13px 22px;font-size:14px;font-weight:600}
+
+  /* 底部导航：手机上唯一的入口，不依赖外部按钮 */
+  .tabbar{
+    position:fixed;left:0;right:0;bottom:0;z-index:30;
+    display:flex;background:#fff;border-top:1px solid var(--line);
+    padding-bottom:env(safe-area-inset-bottom);
+  }
+  .tabbar a{
+    flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;
+    padding:7px 0 6px;text-decoration:none;color:var(--muted);font-size:10.5px;
+  }
+  .tabbar a .ico{font-size:17px;line-height:1}
+  .tabbar a.on{color:var(--brand);font-weight:700}
+</style>
+</head>
+<body>
+<header>
+  <div class="title">我的订单</div>
+  <div class="user" id="who">未登录</div>
+</header>
+
+<main id="list"><div class="empty">正在加载…</div></main>
+
+<nav class="tabbar">
+  <a href="/mobile-order.html" data-go="/mobile-order.html"><span class="ico">▤</span>点单</a>
+  <a href="/mobile-orders.html" class="on" data-go="/mobile-orders.html"><span class="ico">☰</span>订单</a>
+  <a href="/service-agent.html" data-go="/service-agent.html"><span class="ico">✆</span>售后</a>
+</nav>
+
+<script>
+(() => {
+  'use strict';
+  const TOKEN_KEY = 'sky.agent.token';
+  const NAME_KEY = 'sky.agent.name';
+  const token = localStorage.getItem(TOKEN_KEY) || '';
+  const userName = localStorage.getItem(NAME_KEY) || '';
+  const $ = id => document.getElementById(id);
+
+  const STATUS = { 1: '待付款', 2: '待接单', 3: '已接单', 4: '派送中', 5: '已完成', 6: '已取消', 7: '退款' };
+
+  function escapeHtml(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+  function money(v) { return '¥' + Number(v || 0).toFixed(2); }
+  function fmtTime(arr) {
+    if (!Array.isArray(arr) || arr.length < 5) return '';
+    const [y, m, d, h, mi] = arr;
+    const pad = n => String(n).padStart(2, '0');
+    return y + '-' + pad(m) + '-' + pad(d) + ' ' + pad(h) + ':' + pad(mi);
+  }
+  function navigate(url) {
+    if (window.parent !== window) window.parent.postMessage({ type: 'goto', url }, '*');
+    else location.href = url;
+  }
+
+  // 底部导航点击：在演示壳里也走 postMessage，保证地址栏/步骤同步
+  document.querySelectorAll('.tabbar a').forEach(a => {
+    a.addEventListener('click', e => {
+      if (window.parent !== window) { e.preventDefault(); navigate(a.dataset.go); }
+    });
+  });
+
+  if (!token) {
+    $('who').textContent = '未登录';
+    $('list').innerHTML = '<div class="login-needed"><h3>请先选择演示账号</h3>'
+      + '<p>订单只属于当前登录账号。<br>登录后可以看到自己的历史订单并发起售后。</p>'
+      + '<button class="btn-primary" id="to-login">去选择账号 →</button></div>';
+    document.getElementById('to-login').addEventListener('click', () => navigate('/service-agent.html'));
+    return;
+  }
+  $('who').textContent = userName || '当前用户';
+
+  async function load() {
+    const list = $('list');
+    try {
+      const resp = await fetch('/user/order/historyOrders?page=1&pageSize=20', {
+        headers: { authentication: token }
+      });
+      if (resp.status === 401) { navigate('/service-agent.html'); return; }
+      const body = await resp.json();
+      const records = (body.code === 1 && body.data && Array.isArray(body.data.records)) ? body.data.records : [];
+      if (!records.length) {
+        list.innerHTML = '<div class="empty"><b>还没有订单</b>去点单页下第一单，<br>下单后可以在这里发起售后。</div>';
+        return;
+      }
+      list.replaceChildren();
+      records.forEach(order => {
+        const card = document.createElement('div');
+        card.className = 'order';
+        const status = STATUS[order.status] || ('状态' + order.status);
+        const dishes = order.orderDishes || (Array.isArray(order.orderDetailList)
+          ? order.orderDetailList.map(d => d.name + '×' + d.number).join('、') : '');
+        card.innerHTML =
+          '<div class="order-top"><span class="no">' + escapeHtml(order.number) + '</span>' +
+          '<span class="status s' + order.status + '">' + escapeHtml(status) + '</span></div>' +
+          (dishes ? '<div class="dishes">' + escapeHtml(dishes) + '</div>' : '') +
+          '<div class="meta"><span class="time">' + escapeHtml(fmtTime(order.orderTime)) + '</span>' +
+          '<span class="amount">实付<b>' + money(order.amount) + '</b></span></div>' +
+          '<div class="actions">' +
+          '<button type="button" data-act="detail">查看详情</button>' +
+          '<button type="button" class="primary" data-act="after">申请售后</button>' +
+          '</div>';
+
+        card.querySelector('[data-act="after"]').addEventListener('click', () => {
+          navigate('/service-agent.html?order=' + encodeURIComponent(order.number));
+        });
+        card.querySelector('[data-act="detail"]').addEventListener('click', () => {
+          card.querySelector('.dishes').textContent = dishes || '（无菜品明细）';
+          card.querySelector('[data-act="detail"]').textContent = '已展开';
+        });
+        list.appendChild(card);
+      });
+    } catch (e) {
+      list.innerHTML = '<div class="empty">订单加载失败：' + escapeHtml(e.message) + '</div>';
+    }
+  }
+
+  load();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>手机端客户旅程演示 · 禾巷餐饮</title>
+<style>
+  :root{
+    --bg:#0e1a17;--panel:#132622;--panel-2:#183029;--text:#eaf3ef;--muted:#8fa8a0;
+    --brand:#37a97f;--brand-soft:#1d3d34;--line:#24423a;--radius:16px;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{
+    margin:0;background:radial-gradient(1200px 600px at 20% 0%,#17342c,#0b1512 60%);
+    color:var(--text);font:15px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  .stage{
+    min-height:100vh;display:flex;gap:56px;align-items:center;justify-content:center;
+    padding:40px 32px;flex-wrap:wrap;
+  }
+
+  /* ---------- 左侧说明 ---------- */
+  .guide{max-width:430px}
+  .badge{
+    display:inline-flex;align-items:center;gap:8px;font-size:11.5px;letter-spacing:.4px;
+    color:var(--brand);background:var(--brand-soft);border:1px solid var(--line);
+    padding:6px 12px;border-radius:999px;
+  }
+  .guide h1{font-size:27px;line-height:1.3;margin:18px 0 10px;letter-spacing:.3px}
+  .guide .lead{color:var(--muted);font-size:13.5px;margin:0 0 26px;line-height:1.8}
+  .steps{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px}
+  .steps li{
+    display:flex;gap:12px;align-items:flex-start;padding:12px 14px;border-radius:12px;
+    background:var(--panel);border:1px solid var(--line);font-size:13px;color:#cfe0d9;
+    transition:border-color .2s,background .2s;
+  }
+  .steps li.on{border-color:var(--brand);background:var(--panel-2)}
+  .steps .n{
+    width:22px;height:22px;flex:0 0 auto;border-radius:50%;display:grid;place-items:center;
+    font-size:11px;font-weight:700;background:var(--brand-soft);color:var(--brand);border:1px solid var(--line);
+  }
+  .steps li.on .n{background:var(--brand);color:#08130f;border-color:var(--brand)}
+  .steps b{display:block;font-weight:600;font-size:13px;color:#eaf3ef}
+  .steps small{color:var(--muted);font-size:11.5px}
+
+  .controls{display:flex;gap:10px;margin-top:22px;flex-wrap:wrap}
+  .controls button{
+    border:1px solid var(--line);background:var(--panel);color:var(--text);
+    padding:10px 16px;border-radius:10px;font-size:12.5px;
+  }
+  .controls button.primary{background:var(--brand);border-color:var(--brand);color:#08130f;font-weight:600}
+  .controls button:hover{border-color:var(--brand)}
+  .note{margin-top:22px;font-size:11.5px;color:var(--muted);line-height:1.8;border-left:2px solid var(--line);padding-left:12px}
+
+  /* ---------- 手机外框 ---------- */
+  .device{position:relative;filter:drop-shadow(0 40px 60px rgba(0,0,0,.55))}
+  .phone{
+    position:relative;width:392px;height:812px;background:#000;border-radius:52px;
+    padding:12px;box-shadow:inset 0 0 0 2px #2a3a34, 0 0 0 2px #0a0f0d;
+  }
+  .screen{
+    position:relative;width:100%;height:100%;border-radius:42px;overflow:hidden;background:#f7f7f5;
+  }
+  .screen iframe{width:100%;height:100%;border:0;display:block;background:#f7f7f5}
+  .notch{
+    position:absolute;top:16px;left:50%;transform:translateX(-50%);
+    width:120px;height:26px;background:#000;border-radius:999px;z-index:5;
+  }
+  .statusbar{
+    position:absolute;top:0;left:0;right:0;height:44px;z-index:4;display:flex;align-items:center;
+    justify-content:space-between;padding:0 22px;font-size:11px;color:#fff;pointer-events:none;
+    text-shadow:0 1px 2px rgba(0,0,0,.35);
+  }
+  .statusbar.dark{color:#2b3733;text-shadow:none}
+  .urlbar{
+    margin-top:16px;display:flex;align-items:center;gap:8px;justify-content:center;
+    font-size:11.5px;color:var(--muted);
+  }
+  .urlbar code{
+    background:var(--panel);border:1px solid var(--line);padding:5px 10px;border-radius:8px;
+    color:#b8cec6;font-size:11px;
+  }
+  @media(max-width:980px){
+    .stage{gap:34px;padding:26px 18px}
+    .guide{max-width:none;order:2}
+    .phone{width:340px;height:706px}
+  }
+</style>
+</head>
+<body>
+<div class="stage">
+  <section class="guide">
+    <span class="badge">手机端客户旅程 · 电脑上演示</span>
+    <h1>从点单到售后，<br>一条完整的客户链路</h1>
+    <p class="lead">右侧是手机大小的真实页面，不是截图。点单、下单、跳转售后都在同一个浏览器里完成，登录态在两个页面间共享。</p>
+
+    <ol class="steps" id="steps">
+      <li data-step="order" class="on"><span class="n">1</span><div><b>点单</b><small>选分类、加购、看合计</small></div></li>
+      <li data-step="submit"><span class="n">2</span><div><b>下单成功</b><small>弹出「联系售后」入口</small></div></li>
+      <li data-step="agent"><span class="n">3</span><div><b>跳转售后 Agent</b><small>同一账号、同一会话上下文</small></div></li>
+    </ol>
+
+    <div class="controls">
+      <button class="primary" id="btn-order">① 打开点单页</button>
+      <button id="btn-agent">③ 直接看售后</button>
+      <button id="btn-reload">刷新</button>
+    </div>
+
+    <p class="note">
+      手机里有自己的底部导航（点单 / 订单 / 售后），客户不走左边的按钮也能走完全程；左侧按钮只是演示时的快捷方式。点单页是为演示构造的移动端页面，<b>不是小程序原版</b>。
+      售后页是项目里真实的 Agent 页面，身份来自演示账号登录（JWT）。
+    </p>
+  </section>
+
+  <div class="device">
+    <div class="phone">
+      <div class="notch"></div>
+      <div class="statusbar" id="statusbar">
+        <span>9:41</span><span>禾巷餐饮</span><span>100%</span>
+      </div>
+      <div class="screen">
+        <iframe id="screen" src="/mobile-order.html" title="手机页面预览"></iframe>
+      </div>
+    </div>
+    <div class="urlbar"><code id="url">/mobile-order.html</code></div>
+  </div>
+</div>
+
+<script>
+(() => {
+  'use strict';
+  const screen = document.getElementById('screen');
+  const urlLabel = document.getElementById('url');
+  const steps = Array.from(document.querySelectorAll('#steps li'));
+
+  function markStep(name) {
+    steps.forEach(li => li.classList.toggle('on', li.dataset.step === name));
+  }
+
+  function goto(url, step) {
+    screen.src = url;
+    urlLabel.textContent = url;
+    if (step) markStep(step);
+    document.getElementById('statusbar').classList.toggle('dark', url === '/service-agent.html');
+  }
+
+  // 子页面通过 postMessage 请求跳转（点单页 → 售后页）
+  window.addEventListener('message', event => {
+    const data = event.data;
+    if (!data || data.type !== 'goto' || typeof data.url !== 'string') return;
+    if (!/^\/(mobile-order|mobile-orders|service-agent)\.html$/.test(data.url)) return;
+    goto(data.url, data.url === '/service-agent.html' ? 'agent' : 'order');
+  });
+
+  document.getElementById('btn-order').addEventListener('click', () => goto('/mobile-order.html', 'order'));
+  document.getElementById('btn-agent').addEventListener('click', () => goto('/service-agent.html', 'agent'));
+  document.getElementById('btn-reload').addEventListener('click', () => {
+    const current = screen.src.split('/').pop();
+    screen.src = screen.src;
+    urlLabel.textContent = current;
+  });
+})();
+</script>
+</body>
+</html>

@@ -30,8 +30,10 @@ import springfox.documentation.spring.web.plugins.Docket;
  *   /admin/**       JwtTokenAdminInterceptor   admin JWT        管理端员工
  *   /user/**        JwtTokenUserInterceptor    user JWT         C 端用户
  *   /internal/**    InternalTokenInterceptor   X-Internal-Token 内部服务（Python Agent）
- *   两处演示豁免要能解释：/user/ai/** 和 /user/service/** 免登录放行，
- *   是"演示项目的取舍"，controller 内部 resolveUserId 会优先取真实 token、否则降级演示用户。
+ *   三处演示豁免要能解释：
+ *   - /user/demo/**     演示账号登录本身（还没 token，必须放行）
+ *   - /user/service/**  售后 Agent 页面（页面拿到演示登录的 token 后会带上，未登录则后端拒绝）
+ *   /user/ai/**（AI 点餐助手）已随功能下线移除。
  */
 @Configuration
 @Slf4j
@@ -68,8 +70,8 @@ public class WebMvcConfiguration extends WebMvcConfigurationSupport {
                 .addPathPatterns("/user/**")
                 .excludePathPatterns("/user/user/login")  // 正确的排除路径
                 .excludePathPatterns("/user/shop/status")
-                .excludePathPatterns("/user/ai/**")        // AI 点餐助手演示入口（免登录，controller 内部再按 token 降级）
-                .excludePathPatterns("/user/service/**");  // Python Agent 售后客服演示入口（同上，免登录演示）
+                .excludePathPatterns("/user/demo/**")      // 演示账号登录（此时还没有 token，必须放行）
+                .excludePathPatterns("/user/service/**");  // 售后 Agent 页面（未登录时由 controller 拒绝）
 
         // 内部接口：不走用户 JWT，单独校验服务间共享令牌 X-Internal-Token
         registry.addInterceptor(internalTokenInterceptor)

@@ -57,6 +57,8 @@ sky:
   ai:
     # 默认关闭演示身份；application-dev.yml 显式开启。prod/其他 profile 缺 token 必须返回 401。
     demo-enabled: false
+    # 是否允许"未登录即演示用户 1"的隐式降级；默认关闭，页面必须显式登录
+    anonymous-demo-enabled: ${AI_ANONYMOUS_DEMO:false}
     # AI 点餐助手：DeepSeek OpenAI 兼容接口（key 从环境变量注入，不在代码里写死）
     api-key: ${DEEPSEEK_API_KEY:}
     base-url: https://api.deepseek.com
