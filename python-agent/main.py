@@ -55,13 +55,18 @@ class ChatReq(BaseModel):
         pattern=r"^[A-Za-z0-9_-]{8,64}$")] | None = None
 
 
-# 响应体：{"reply":"……", "toolCalls":["query_orders"]}
-# 契约与 Java 侧 PythonAgentClient 的解析逻辑对应（reply/toolCalls 两个 key）
+# 响应体：{"reply":"……", "toolCalls":["query_orders"], "metrics":[...], "usage":{...}}
+# 契约与 Java 侧 PythonAgentClient 的解析逻辑对应（reply/toolCalls 两个 key 是必需项）；
+# metrics/usage 是新增的可观测字段，Java 侧不认识也会忽略（Jackson 默认忽略未知字段）。
 class ChatResp(BaseModel):
     reply: str
     toolCalls: list[str]
     # completed=本轮处理已结束，不等于工单/退款业务成功；unknown=结果需保留 ID 核对。
     outcome: Literal["completed", "unknown"]
+    # 每个工具的耗时（毫秒）与是否成功；用于排查"慢在哪一步"
+    metrics: list[dict] = Field(default_factory=list)
+    # 本轮模型 token 用量；没拿到时为空字典
+    usage: dict = Field(default_factory=dict)
 
 
 _request_states = RequestStateCache(c.REQUEST_CACHE_TTL_SECONDS, c.REQUEST_CACHE_MAX_ENTRIES)
@@ -99,6 +104,11 @@ def chat(req: ChatReq, x_internal_token: str | None = Header(default=None)):
 
 
 def _run_chat(req: ChatReq, context: UserContext) -> ChatResp:
+    # 统一出口：所有返回都带本次可观测数据，避免某个分支漏掉 metrics/usage
+    def _resp(reply: str, tool_calls: list[str], outcome: str) -> ChatResp:
+        return ChatResp(reply=reply, toolCalls=tool_calls, outcome=outcome,
+                        metrics=list(context.tool_metrics), usage=dict(context.token_usage))
+
     try:
         # 核心一步：转手给 agent 层。门童不关心 ReAct 循环怎么转，只关心拿到 (reply, toolCalls)
         # agent.run 统一按可信 userId 隔离历史，也保护绕过 HTTP 层的内部调用。
@@ -108,21 +118,20 @@ def _run_chat(req: ChatReq, context: UserContext) -> ChatResp:
         traceback.print_exc()   # 栈打在服务端控制台（= 服务端日志），客户端只收到友好文案
         # 写入成功后模型生成失败，仍可以依据真实工单号确认结果。
         if context.ticket_no and not context.write_result_unknown:
-            return ChatResp(reply=f"工单已登记，工单号 {context.ticket_no}。请等待商家核实，登记不代表退款完成。",
-                            toolCalls=["create_ticket"], outcome="completed")
-        return ChatResp(reply="AI 服务暂时不可用，操作结果需核对，请保留请求 ID。",
-                        toolCalls=[], outcome="unknown")
+            return _resp(f"工单已登记，工单号 {context.ticket_no}。请等待商家核实，登记不代表退款完成。",
+                         ["create_ticket"], "completed")
+        return _resp("AI 服务暂时不可用，操作结果需核对，请保留请求 ID。", [], "unknown")
     if context.write_result_unknown:
         # 此时模型即使输出了“已创建”，也不能覆盖工具记录的未知状态。
-        return ChatResp(reply="工单提交结果暂时无法确认。请保留请求 ID，先核对原工单结果再重试。",
-                        toolCalls=tool_calls, outcome="unknown")
+        return _resp("工单提交结果暂时无法确认。请保留请求 ID，先核对原工单结果再重试。",
+                     tool_calls, "unknown")
     if context.ticket_no:
         reply = f"工单已登记，工单号 {context.ticket_no}。请等待商家核实，登记不代表退款完成。"
     elif context.ticket_error or "create_ticket" in tool_calls:
         reply = context.ticket_error or "本次未能登记工单，请核对类别、诉求内容及关联订单后再试。"
     elif context.order_access_denied:
         reply = "无法查看该订单，请核对订单号并确认是当前账户的订单。"
-    return ChatResp(reply=reply, toolCalls=tool_calls, outcome="completed")
+    return _resp(reply, tool_calls, "completed")
 
 
 @app.get("/health")

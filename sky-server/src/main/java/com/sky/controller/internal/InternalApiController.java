@@ -80,6 +80,20 @@ public class InternalApiController {
     }
 
     /**
+     * 我的工单列表：GET /internal/tickets?userId=1&limit=5
+     * 【读操作】只按 userId 过滤，天然只能看到自己的工单；status 原样返回整数值，
+     * 由 Python 侧决定怎么翻译成"处理中/已完成"这类话术，Java 不抢话术权。
+     */
+    @GetMapping("/tickets")
+    public Result<List<Map<String, Object>>> listTickets(@RequestParam Long userId,
+                                                         @RequestParam(required = false, defaultValue = "5") Integer limit) {
+        if (userId == null || userId <= 0) {
+            return Result.error("userId 无效");
+        }
+        return Result.success(internalApiService.listTickets(userId, limit));
+    }
+
+    /**
      * 创建售后工单：POST /internal/tickets
      * 【写操作】Python 侧唯一会让 Java 落库的工具（insert customer_service_ticket）。
      */

@@ -15,7 +15,7 @@
 #   3. 原函数被包进 StructuredTool 对象（query_orders 变成"工具"不再是普通函数），
 #      想在单元测试里直接调原始函数，用 query_orders.func(...)。
 import re
-from dataclasses import dataclass   # dataclass = 自动生成构造器/getter 的 Lombok @Data 平替
+from dataclasses import dataclass, field   # dataclass = 自动生成构造器/getter 的 Lombok @Data 平替
 from threading import Lock
 from typing import Annotated
 from uuid import uuid4
@@ -45,6 +45,9 @@ class UserContext:
     ticket_no: str | None = None
     ticket_error: str | None = None  # 明确拒绝的可信结果，不能被模型改写成创建成功
     order_access_denied: bool = False
+    # 本轮可观测数据：工具耗时与模型 token 用量。只回给 HTTP 层做日志/压测，不参与模型决策。
+    tool_metrics: list = field(default_factory=list)
+    token_usage: dict = field(default_factory=dict)
 
     def __post_init__(self):
         # LangChain 可并行执行同轮工具；锁与首次提交内容只属于当前上下文，
@@ -371,3 +374,59 @@ def query_faq(question: str) -> str:
     except Exception as e:
         # 模型没下完 / faq_data 缺失 / numpy 报错：兜底一句话，绝不抛穿 Agent
         return f"FAQ 知识库暂时不可用（{type(e).__name__}）；当前无法核实规则，请勿猜测金额或时限，可建议转人工。"
+
+
+# ==================== 工具 5：查我的售后工单（闭环查询） ====================
+# 【为什么需要它】新建工单是写操作，但用户第二天回来必然问"上次那个工单怎么样了"。
+#   只能建、不能查，Agent 就只能让用户自己去找客服 —— 工单链路在对话里是断的。
+# 【权限边界】和 query_orders 一样：userId 只从注入上下文取，模型不可见也不可改；
+#   Java 侧 SQL 只按 user_id 过滤，读不到别人的工单。
+TICKET_STATUS_TEXT = {1: "待处理", 2: "处理中", 3: "已完结"}
+
+
+@tool
+def query_ticket(limit: Annotated[int, Field(strict=True, ge=1, le=10)] = 5,
+                 runtime: ToolRuntime[UserContext] = None) -> str:
+    """查询【当前登录用户】自己最近提交的售后工单及处理状态。用于回答"我的工单处理得怎么样了"、
+    "上次反馈有结果吗"、"我的工单号是多少"这类问题。
+    不要用此工具查询订单（那是 query_orders 的职责），也不要用它新建工单（那是 create_ticket 的职责）。
+    Args:
+        limit: 最多返回条数，1 到 10，默认 5
+    """
+    context = _user_context(runtime)
+    if context is None:
+        return "当前用户身份信息不可用，请重新登录后再试。"
+    if type(limit) is not int or not 1 <= limit <= 10:
+        return "工单查询参数不合法：limit 必须是 1 到 10 的整数。"
+    uid = context.user_id   # 真实身份只从注入上下文取，绝不来自模型参数
+
+    # ---------- 分支 A：mock 模式没有工单假数据，如实说明，不要编造工单号 ----------
+    if c.MOCK_JAVA:
+        return ("当前运行在演示假数据模式，没有可查询的真实工单记录。"
+                "如果用户需要登记问题，可以向其确认情况后调用 create_ticket。")
+
+    # ---------- 分支 B：真实调 Java /internal/tickets（只读，按 user_id 过滤） ----------
+    try:
+        resp = httpx.get(f"{c.JAVA_BASE_URL}/internal/tickets",
+                         params={"userId": uid, "limit": limit}, **_JAVA_HTTP_OPTIONS)
+        resp.raise_for_status()
+        body = _response_body(resp)
+        if body.get("code") != 1:
+            return _business_message(body, "工单查询失败，请稍后再试。")
+        rows = body.get("data") or []
+        if not isinstance(rows, list):
+            raise ValueError("invalid ticket list")
+        if not rows:
+            return "你最近没有提交过售后工单。如果遇到问题，可以告诉我具体情况，我帮你登记一张。"
+        lines = []
+        for t in rows:
+            if not isinstance(t, dict):
+                raise ValueError("invalid ticket item")
+            status = TICKET_STATUS_TEXT.get(t.get("status"), f"状态{t.get('status')}")
+            order = t.get("orderNumber") or "未关联订单"
+            lines.append(f"工单号：{t.get('ticketNo')}  类型：{t.get('category')}  状态：{status}  "
+                         f"关联订单：{order}  提交时间：{t.get('createTime')}")
+        return "你最近的售后工单：\n" + "\n".join(lines)
+    except Exception as e:
+        # 与其它工具一致：任何异常都折成一句话，绝不抛穿 Agent
+        return f"工单查询暂时不可用（{type(e).__name__}），请稍后再试。"

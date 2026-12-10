@@ -28,4 +28,10 @@ public interface InternalApiService {
 
     /** 只读核对当前用户某次发送动作的工单；暂无记录不代表原写入已经失败。 */
     String findTicketNoByRequestId(Long userId, String requestId);
+
+    /**
+     * 某用户最近提交的售后工单（精简 Map：ticketNo/category/status/orderNumber/createTime）。
+     * 用于售后 Agent 回答"我的工单处理得怎么样了"。
+     */
+    List<Map<String, Object>> listTickets(Long userId, Integer limit);
 }

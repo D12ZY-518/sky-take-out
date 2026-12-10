@@ -17,14 +17,16 @@ from langchain_openai import ChatOpenAI          # OpenAI 协议客户端，配 
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langchain_core.messages import AIMessage, RemoveMessage, ToolMessage
+from langchain_core.callbacks import BaseCallbackHandler
 from contextlib import contextmanager, nullcontext
 from threading import Lock
+from time import monotonic
 from weakref import WeakValueDictionary
 import uuid
 
 import config as c
 from managed_memory import ManagedMemorySaver
-from tools import UserContext, query_orders, query_order_detail, create_ticket, query_faq
+from tools import UserContext, query_orders, query_order_detail, create_ticket, query_faq, query_ticket
 
 # 2. 系统提示词：给模型定身份 + 防幻觉铁律（= 手写版里注入的 system prompt，作用完全相同）。
 #    这 8 条是行为约束的"宪法"，尤其第 1、4、6、8 条：事实和能力只能来自工具返回，
@@ -42,14 +44,15 @@ SYSTEM_PROMPT = """你是"禾巷餐饮"的售后客服助手，用中文回复�
 8. 只承诺已经由工具实际完成的动作。当前没有向已有工单追加文字、照片或附件的工具；不要承诺用户回复后你会补充工单或转达材料。用户要补充资料时，说明当前无法在对话中追加，建议等待人工客服联系后提供。
 9. 建工单工具若提示“提交结果无法确认”，不得说已创建或创建失败；不要自行换一条诉求重建。FAQ 提示无法核实时，不得凭印象补编金额、时限或权益。
 10. 当前订单工具只提供订单状态、总额、时间与菜品明细，不提供配送费拆分、优惠券抵扣或退款流水。不能承诺拿到订单号后就能核对这些字段；需要核实时说明当前工具做不到，可建议人工处理。
-11. 后端存在接口或支付对接代码，不等于前端按钮存在、真实支付渠道可用或运营政策已获确认。特别不能把“代码有微信支付对接”改写成“目前确认支持微信支付”。"""
+11. 后端存在接口或支付对接代码，不等于前端按钮存在、真实支付渠道可用或运营政策已获确认。特别不能把“代码有微信支付对接”改写成“目前确认支持微信支付”。
+12. 用户问“我的工单处理得怎么样了 / 上次反馈有结果吗 / 我的工单号是多少”时，必须调用 query_ticket 查真实工单，按工具返回的工单号和状态回答；查不到就如实说没有记录，不要编造工单号，也不要承诺处理时限。"""
 
 # 3. 装配 Agent —— 懒加载设计（Important）
 #    ChatOpenAI 在构造时就校验 api_key：如果模块导入时（服务启动时）就装配，
 #    没配 key 会让整个服务（连 /health）都起不来，运维没法先起服务再补配置。
 #    所以改成"第一次真正对话时才创建"，之后一直复用同一个实例。
 #    checkpointer 也在此时创建且只创建一次 —— 换新的存档器 = 历史清零，多轮记忆就断了。
-_TOOLS = [query_orders, query_order_detail, create_ticket, query_faq]
+_TOOLS = [query_orders, query_order_detail, create_ticket, query_faq, query_ticket]
 _agent = None
 _agent_init_lock = Lock()
 # 仅串行化同一用户的同一会话；不同会话仍可并发。弱引用避免锁表随历史会话永久增长。
@@ -69,6 +72,30 @@ def _lock_session(thread_id: str):
         yield
 
 
+def _build_checkpointer():
+    """按配置装配检查点存储：默认进程内，配了 redis 就换成 Redis 持久化版。
+
+    降级策略：redis 模式下如果依赖缺失或连不上，回落到进程内存储并继续服务 ——
+    宁可"重启失忆"，也不能让服务直接起不来。
+    """
+    if c.AGENT_MEMORY_BACKEND == "redis":
+        try:
+            from redis_memory import RedisBackedMemorySaver
+            return RedisBackedMemorySaver(
+                max_sessions=c.AGENT_MEMORY_MAX_SESSIONS,
+                max_turns=c.AGENT_MEMORY_MAX_TURNS,
+                ttl_seconds=c.AGENT_MEMORY_TTL_SECONDS,
+                redis_url=c.AGENT_MEMORY_REDIS_URL,
+            )
+        except Exception as exc:  # 依赖缺失 / URL 不合法 / 连接失败
+            print(f"[agent] Redis 记忆不可用，回落进程内存储：{type(exc).__name__}: {exc}")
+    return ManagedMemorySaver(
+        max_sessions=c.AGENT_MEMORY_MAX_SESSIONS,
+        max_turns=c.AGENT_MEMORY_MAX_TURNS,
+        ttl_seconds=c.AGENT_MEMORY_TTL_SECONDS,
+    )
+
+
 def _get_agent():
     global _agent          # 声明要修改模块级变量 _agent（Python 里不改则不用写 global）
     if _agent is None:
@@ -86,14 +113,81 @@ def _get_agent():
                     ),
                     tools=_TOOLS,
                     system_prompt=SYSTEM_PROMPT,
-                    checkpointer=ManagedMemorySaver(
-                        max_sessions=c.AGENT_MEMORY_MAX_SESSIONS,
-                        max_turns=c.AGENT_MEMORY_MAX_TURNS,
-                        ttl_seconds=c.AGENT_MEMORY_TTL_SECONDS,
-                    ),  # 有容量与闲置过期边界；进程重启仍会失忆。
+                    checkpointer=_build_checkpointer(),
                     context_schema=UserContext,
                 )
     return _agent
+
+
+class _MetricsCallback(BaseCallbackHandler):
+    """只做观测：收集每个工具的耗时和每轮模型的 token 用量。
+
+    为什么用回调而不是在每个工具里埋计时代码：
+    ① 工具函数保持"只关心业务"的纯粹性，不掺入监控逻辑；
+    ② LangChain 并行执行同轮工具时，回调按 run_id 精确配对，不会把两个工具的耗时算混；
+    ③ 以后加工具不用再改计时逻辑。
+    这些数据只写进本次请求的 UserContext，不进入模型上下文，也不进会话检查点。
+    """
+
+    def __init__(self, context):
+        self.context = context
+        self._starts: dict[str, tuple[str, float]] = {}
+
+    def on_tool_start(self, serialized, input_str, *, run_id=None, **kwargs):
+        name = (serialized or {}).get("name") or "tool"
+        if run_id is not None:
+            self._starts[str(run_id)] = (name, monotonic())
+
+    def on_tool_end(self, output, *, run_id=None, **kwargs):
+        if self.context is None or run_id is None:
+            return
+        started = self._starts.pop(str(run_id), None)
+        if started is None:
+            return
+        name, begin = started
+        failed = isinstance(output, ToolMessage) and getattr(output, "status", None) == "error"
+        self.context.tool_metrics.append({
+            "tool": name,
+            "ms": round((monotonic() - begin) * 1000, 1),
+            "ok": not failed,
+        })
+
+    def on_tool_error(self, error, *, run_id=None, **kwargs):
+        if self.context is None or run_id is None:
+            return
+        started = self._starts.pop(str(run_id), None)
+        if started is None:
+            return
+        name, begin = started
+        self.context.tool_metrics.append({
+            "tool": name,
+            "ms": round((monotonic() - begin) * 1000, 1),
+            "ok": False,
+        })
+
+    def on_llm_end(self, response, *, run_id=None, **kwargs):
+        if self.context is None:
+            return
+        usage = {}
+        llm_output = getattr(response, "llm_output", None) or {}
+        usage = llm_output.get("token_usage") or llm_output.get("usage") or {}
+        if not usage:
+            # 新版 LangChain 把用量挂在这条消息的 usage_metadata 上
+            for generation_list in getattr(response, "generations", []) or []:
+                for generation in generation_list:
+                    meta = getattr(getattr(generation, "message", None), "usage_metadata", None)
+                    if isinstance(meta, dict) and meta:
+                        usage = meta
+                        break
+                if usage:
+                    break
+        if not isinstance(usage, dict):
+            return
+        totals = self.context.token_usage
+        for key in ("input_tokens", "output_tokens", "total_tokens", "prompt_tokens", "completion_tokens"):
+            value = usage.get(key)
+            if isinstance(value, int):
+                totals[key] = totals.get(key, 0) + value
 
 
 def _reply_text(messages) -> str:
@@ -172,11 +266,16 @@ def run(user_id: int, session_id: str, message: str, request_id: str | None = No
     """
     if context is not None and context.user_id != user_id:
         raise ValueError("context user_id must match the authenticated user")
+    # 没有传入上下文时（如评测/脚本直调）自己造一个，保证观测回调有地方写数据
+    effective_context = context if context is not None else UserContext(
+        user_id=user_id, request_id=request_id or uuid.uuid4().hex)
     thread_id = f"user-{user_id}:{session_id}"
     with _lock_session(thread_id):
         graph = _get_agent()
         run_config = {"configurable": {"thread_id": thread_id},
-                      "recursion_limit": c.AGENT_RECURSION_LIMIT}
+                      "recursion_limit": c.AGENT_RECURSION_LIMIT,
+                      # 只在本轮 invoke 上挂观测回调；不加进 configurable，避免影响检查点身份
+                      "callbacks": [_MetricsCallback(effective_context)]}
         store = getattr(graph, "checkpointer", None)
         managed = isinstance(store, ManagedMemorySaver)
         with store.session(thread_id) if managed else nullcontext():
@@ -184,8 +283,7 @@ def run(user_id: int, session_id: str, message: str, request_id: str | None = No
                 _repair_interrupted_tool_calls(graph, run_config)
                 result = graph.invoke(
                     {"messages": [{"role": "user", "content": message}]},
-                    context=context if context is not None else UserContext(
-                        user_id=user_id, request_id=request_id or uuid.uuid4().hex),
+                    context=effective_context,
                     config=run_config,
                 )
             finally:

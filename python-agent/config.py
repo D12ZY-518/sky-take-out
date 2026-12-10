@@ -57,6 +57,13 @@ AGENT_MEMORY_MAX_TURNS = _bounded_int("AGENT_MEMORY_MAX_TURNS", "10", 1)
 REQUEST_CACHE_TTL_SECONDS = _positive_float("REQUEST_CACHE_TTL_SECONDS", "600")
 REQUEST_CACHE_MAX_ENTRIES = _bounded_int("REQUEST_CACHE_MAX_ENTRIES", "1000", 1)
 
+# ==================== 会话记忆后端 ====================
+# memory：进程内（默认，最快，重启即失忆）
+# redis ：每个会话的检查点落到 Redis，进程重启后仍能接着聊
+AGENT_MEMORY_BACKEND = getenv("AGENT_MEMORY_BACKEND", "memory").strip().lower()
+# Compose 网络内用服务名 redis；本机直跑时改成 redis://localhost:6379/0
+AGENT_MEMORY_REDIS_URL = getenv("AGENT_MEMORY_REDIS_URL", "redis://redis:6379/0")
+
 # Java 业务服务地址：Python 工具回调 /internal/** 时拼在 URL 前面
 JAVA_BASE_URL = getenv("JAVA_BASE_URL", "http://localhost:8080")
 # 内部接口共享令牌：必须与 Java application.yml 的 sky.ai.internal-token 完全一致，

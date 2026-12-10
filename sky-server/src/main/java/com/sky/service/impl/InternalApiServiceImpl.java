@@ -86,6 +86,27 @@ public class InternalApiServiceImpl implements InternalApiService {
         return ticket == null ? null : ticket.getTicketNo();
     }
 
+    /**
+     * 我的工单列表：只导出客服回答"处理到哪一步"所需字段。
+     * 不导出 content 原文 —— 模型不需要复述用户自己写过的长文本，也避免把敏感描述带进对话。
+     */
+    @Override
+    public List<Map<String, Object>> listTickets(Long userId, Integer limit) {
+        int safeLimit = (limit == null || limit <= 0 || limit > 20) ? 5 : limit;
+        List<CustomerServiceTicket> tickets = internalApiMapper.listTicketsByUser(userId, safeLimit);
+        List<Map<String, Object>> result = new ArrayList<>();
+        for (CustomerServiceTicket t : tickets) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("ticketNo", t.getTicketNo());
+            item.put("category", t.getCategory());
+            item.put("status", t.getStatus());
+            item.put("orderNumber", t.getOrderNumber() == null ? "" : t.getOrderNumber());
+            item.put("createTime", t.getCreateTime() == null ? "" : FMT.format(t.getCreateTime()));
+            result.add(item);
+        }
+        return result;
+    }
+
     @Override
     public String createTicket(TicketCreateDTO dto) {
         Long userId = dto.getUserId();

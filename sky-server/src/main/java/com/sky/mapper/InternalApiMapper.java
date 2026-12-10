@@ -46,4 +46,12 @@ public interface InternalApiMapper {
     @Select("select * from customer_service_ticket where user_id = #{userId} and request_id = #{requestId}")
     CustomerServiceTicket getTicketByRequestId(@Param("userId") Long userId,
                                                @Param("requestId") String requestId);
+
+    /**
+     * 查询某用户最近提交的售后工单（按提交时间倒序）
+     * 只按 user_id 过滤：工单查询天然是"我的工单"，不存在跨用户读取的入口。
+     */
+    @Select("select * from customer_service_ticket where user_id = #{userId} order by id desc limit #{limit}")
+    List<CustomerServiceTicket> listTicketsByUser(@Param("userId") Long userId,
+                                                  @Param("limit") int limit);
 }
