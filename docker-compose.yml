@@ -75,6 +75,13 @@ services:
         condition: service_healthy   # Java 启动即连库，必须等 MySQL 初始化完成
       redis:
         condition: service_healthy
+    # eclipse-temurin JRE 镜像里有 curl（已确认）；探测托管在 Java 服务里的静态演示页
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs -o /dev/null http://127.0.0.1:8080/mobile-demo.html"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 40s
     networks: [sky-net]
 
   python-agent:
