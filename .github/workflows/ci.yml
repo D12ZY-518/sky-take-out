@@ -1,0 +1,22 @@
+# 禾巷外卖 CI（GitHub Actions）。
+# Java 单元测试全部是纯 Mockito 用例，不连 MySQL/Redis，因此 CI 不需要 service container。
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  java:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+      - name: 构建门禁（三模块一起打包）
+        run: mvn -B -DskipTests package
+      - name: 单元测试（不依赖外部 MySQL/Redis）
+        run: mvn -B test

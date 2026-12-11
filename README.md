@@ -4,7 +4,7 @@
 
 项目面向学习和实习面试展示，**不是生产就绪系统**。默认账号、令牌和数据库密码只用于本地演示，不应直接用于公网部署。
 
-> 最近更新（2026-12-12）：新增演示账号登录（签发真实用户 JWT）；新增 `sky.ai.anonymous-demo-enabled` 开关，关掉「未登录即用户 1」的隐式降级；新增手机端点单 / 订单 / 手机壳三个页面；售后 Agent 页面重写为先选账号、移动优先布局。
+> 最近更新（2026-12-12）：新增演示账号登录（签发真实用户 JWT）；新增 `sky.ai.anonymous-demo-enabled` 开关，关掉「未登录即用户 1」的隐式降级；新增手机端点单 / 订单 / 手机壳三个页面；售后 Agent 页面重写为先选账号、移动优先布局。工程侧：Java 服务加健康检查（崩溃自愈）、GitHub Actions CI 与本地一键复现脚本、架构简版文档。
 
 ## 功能概述
 
@@ -88,6 +88,18 @@ python -m unittest discover -s python-agent/eval -p "test_*.py" -v
 
 若容器内 Maven 首次下载依赖很慢，而本机已有依赖，可先 `mvn -pl sky-server -am package -DskipTests`，再用 `Dockerfile.java.local` 构建并 `--no-build --force-recreate` 重启 Java 服务。这是**联调捷径**，不替代默认 `Dockerfile.java` 的可复现构建；改了 Java 源码必须重新编译并打镜像。
 
+## 持续集成
+
+`.github/workflows/ci.yml`：JDK 17 + Maven，先 `mvn -B -DskipTests package` 作为构建门禁，再 `mvn -B test`。单元测试全部是纯 Mockito 用例，**不连 MySQL/Redis**，所以 CI 不需要 service container。本地复现同样步骤：
+
+```bash
+bash scripts/ci-local.sh   # WSL/Linux；一次性 Maven 容器执行，.m2 缓存在具名卷里
+```
+
+## 架构说明
+
+组件职责与「演示登录 vs 微信登录」的取舍见 [ARCHITECTURE.md](ARCHITECTURE.md)。
+
 ## 目录说明
 
 | 路径 | 用途 |
@@ -110,7 +122,7 @@ python -m unittest discover -s python-agent/eval -p "test_*.py" -v
 - 工单幂等依赖**客户端复用 `requestId`**：未传时每次由 Java 生成新值，无法防跨请求重复；同 ID 不同内容返回冲突。真实支付/退款不在幂等范围内。
 - `outcome=completed` 只表示本轮处理结束，不表示退款或补送成功。
 - FAQ 只覆盖 13 条保守问答，原 30 条演示 FAQ 的若干政策与后端能力不符或无法证实，已替换；真实运营政策仍需业务方确认，不能把「后端没找到」当成最终政策。
-- 尚无真实用户 JWT（微信侧）、真实网络丢包/并发故障、完整业务政策审核与生产级监控；`needs_review` 不能算自动通过。
+- 尚未完成真实微信登录联调、真实网络丢包/并发故障、完整业务政策审核与生产级监控；`needs_review` 不能算自动通过。
 - 本仓库默认口令、`INTERNAL_TOKEN`、数据库密码均为演示值；正式部署前必须移除默认凭据并轮换任何真实密钥。
 - 演示前端页面（`mobile-*.html`、`service-agent.html`）是为演示构造的移动端页面，**不是小程序原版**；旧后台页面来自课程资料编译产物，未从这里重新开发。
 
