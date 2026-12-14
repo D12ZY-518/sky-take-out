@@ -63,9 +63,15 @@ class RedisBackedMemorySaver(ManagedMemorySaver):
         for key, value in self.blobs.items():
             if isinstance(key, tuple) and key and key[0] == thread_id:
                 blobs[key] = value
+        writes = {}
+        for key, value in self.writes.items():
+            # InMemorySaver 的外层键是 (thread_id, checkpoint_ns, checkpoint_id)；
+            # 不能用 thread_id 字符串再做一层 get，否则 pending writes 会全部丢失。
+            if isinstance(key, tuple) and key and key[0] == thread_id:
+                writes[key] = value
         return {
             "storage": dict(self.storage.get(thread_id, {})),
-            "writes": dict(self.writes.get(thread_id, {})),
+            "writes": writes,
             "blobs": blobs,
         }
 
@@ -73,6 +79,13 @@ class RedisBackedMemorySaver(ManagedMemorySaver):
         if thread_id in self._restored:
             return
         self._restored.add(thread_id)
+        # R3-10: 本地内存已经产生该会话的检查点（例如断连期间只写内存的新轮次），
+        # 说明本地状态比 Redis 里的旧快照更新。此时绝不能用旧快照静默覆盖本地
+        # 轮次；本地状态优先，只是本次不加载 Redis 快照。全新 saver 的本地 storage
+        # 为空，仍会正常从 Redis 恢复历史（含 pending_writes）。
+        local = self.storage.get(thread_id)
+        if local:
+            return
         try:
             raw = self._redis.get(self._key(thread_id))
             if not raw:
@@ -82,7 +95,13 @@ class RedisBackedMemorySaver(ManagedMemorySaver):
                 return
             # 用 defaultdict 还原，保持父类"缺 ns 自动建空层"的行为，避免 KeyError
             self.storage[thread_id] = defaultdict(dict, data.get("storage") or {})
-            self.writes[thread_id] = defaultdict(list, data.get("writes") or {})
+            restored_writes = data.get("writes") or {}
+            if isinstance(restored_writes, dict):
+                for key, value in restored_writes.items():
+                    # 新快照保存完整外层键；旧格式若以 thread_id 为键则没有可恢复的
+                    # checkpoint 关联，保持缺失状态，不能凭空补出已遗失的回执。
+                    if isinstance(key, tuple) and key and key[0] == thread_id:
+                        self.writes[key] = value
             for key, value in (data.get("blobs") or {}).items():
                 self.blobs[key] = value
         except Exception:

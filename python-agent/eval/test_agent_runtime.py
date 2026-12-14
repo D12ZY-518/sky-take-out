@@ -7,12 +7,14 @@ from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from langchain.agents.middleware import ModelRequest
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.errors import GraphRecursionError
 
 import agent
+import tools
 from tools import UserContext
 
 
@@ -63,6 +65,40 @@ class AgentRuntimeTest(unittest.TestCase):
         self.assertEqual(model.call_args.kwargs["max_retries"], agent.c.MODEL_MAX_RETRIES)
         self.assertEqual(fake.invoke.call_args.kwargs["config"]["recursion_limit"],
                          agent.c.AGENT_RECURSION_LIMIT)
+
+    def test_model_call_timeout_uses_remaining_budget_without_mutating_shared_model(self):
+        context = UserContext(1, "model-budget-001")
+        now = [100.0]
+        context.deadline = agent.RequestBudget(5, clock=lambda: now[0])
+        shared_settings = {"temperature": 0.3}
+        request = ModelRequest(
+            model=Mock(), messages=[HumanMessage(content="你好")],
+            runtime=SimpleNamespace(context=context),
+            model_settings=shared_settings)
+        handler = Mock()
+        middleware = agent._RequestBudgetMiddleware()
+        with patch.object(agent.c, "MODEL_TIMEOUT_SECONDS", 30):
+            middleware.wrap_model_call(request, handler)
+        self.assertNotIn("timeout", request.model_settings)
+        self.assertEqual(request.model_settings, {"temperature": 0.3})
+        self.assertNotIn("timeout", shared_settings)
+        forwarded = handler.call_args.args[0]
+        self.assertIsNot(forwarded, request)
+        self.assertIsNot(forwarded.model_settings, shared_settings)
+        self.assertEqual(forwarded.model_settings, {"temperature": 0.3, "timeout": 5})
+
+        now[0] = 102.0
+        second_handler = Mock()
+        with patch.object(agent.c, "MODEL_TIMEOUT_SECONDS", 30):
+            middleware.wrap_model_call(request, second_handler)
+        self.assertEqual(second_handler.call_args.args[0].model_settings["timeout"], 3)
+        self.assertNotIn("timeout", request.model_settings)
+
+        model = agent.ChatOpenAI(model="offline", api_key="offline", timeout=30)
+        payload = model._get_request_payload([AIMessage(content="你好")],
+                                             **forwarded.model_settings)
+        self.assertEqual(payload["timeout"], 5)
+        self.assertEqual(model.request_timeout, 30)
 
     def test_same_session_calls_do_not_overlap(self):
         gate = threading.Barrier(2)
@@ -144,6 +180,62 @@ class AgentRuntimeTest(unittest.TestCase):
                 with patch.object(agent, "_get_agent", return_value=fake):
                     with self.assertRaises(RuntimeError):
                         agent.run(1, "session", "查订单")
+
+    def test_empty_model_reply_with_trusted_receipt_uses_real_fact(self):
+        # R3-09: 图已正常结束但模型末条正文为空，而工具记录了明确业务回执时，
+        # 必须以真实回执为准；普通空答/图中断仍保留原异常语义。
+        context = UserContext(1, "empty-reply-receipt-001")
+        context.ticket_error = "订单不存在，请核对订单号。"
+        fake = Mock()
+        fake.invoke.return_value = {
+            "messages": [msg("human", "转人工"), msg("ai", "   ")],
+        }
+        with patch.object(agent, "_get_agent", return_value=fake):
+            reply, calls = agent.run(1, "session", "转人工", context=context)
+        self.assertEqual(reply, "订单不存在，请核对订单号。")
+        self.assertEqual(calls, [])
+
+    def test_empty_model_reply_with_confirmed_ticket_uses_real_fact(self):
+        # R3-09: 已确认票号 + 空模型正文时同样优先真实回执。
+        context = UserContext(1, "empty-reply-ticket-001")
+        context.ticket_no = "TKempty001"
+        fake = Mock()
+        fake.invoke.return_value = {
+            "messages": [msg("human", "转人工"), msg("ai", "")],
+        }
+        with patch.object(agent, "_get_agent", return_value=fake):
+            reply, calls = agent.run(1, "session", "转人工", context=context)
+        self.assertIn("TKempty001", reply)
+        self.assertEqual(calls, [])
+
+    def test_empty_reply_rejection_corrects_checkpoint_and_next_turn(self):
+        # R3-09: 真实图 + 工具明确拒绝 + 空模型正文时，HTTP、检查点与下一轮必须一致。
+        empty = AIMessage(content="", id="reject-empty-final")
+        model = LocalToolChatModel(responses=[
+            AIMessage(content="", tool_calls=[{
+                "name": "create_ticket",
+                "args": {"category": "配送", "content": "配送不到"},
+                "id": "reject-call",
+            }]),
+            empty,
+            AIMessage(content="好的"),
+        ])
+        graph = agent.create_agent(model=model, tools=agent._TOOLS,
+                                   checkpointer=InMemorySaver(), context_schema=UserContext)
+        rejected = Mock()
+        rejected.json.return_value = {"code": 0, "msg": "订单不存在，请核对订单号。"}
+        context = UserContext(1, "reject-next-001")
+        with patch.object(agent, "_get_agent", return_value=graph), \
+                patch.object(agent.c, "MOCK_JAVA", False), \
+                patch.object(tools.httpx, "post", return_value=rejected):
+            reply, calls = agent.run(1, "reject-next", "转人工", context=context)
+            self.assertIn("订单不存在", reply)
+            self.assertEqual(calls, ["create_ticket"])
+            # 检查点末条 AI 消息已被修正为真实回执，而不是保留空正文。
+            state = graph.get_state({"configurable": {"thread_id": "user-1:reject-next"}})
+            final_ai = [m for m in state.values["messages"]
+                        if m.type == "ai" and not getattr(m, "tool_calls", None)][-1]
+            self.assertIn("订单不存在", final_ai.content)
 
     def test_failed_request_releases_session_lock(self):
         fake = Mock()

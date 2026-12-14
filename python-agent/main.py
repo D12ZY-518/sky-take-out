@@ -21,8 +21,9 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field, StringConstraints
 from typing import Annotated, Literal
-from tools import UserContext
-from request_state import RequestCapacityError, RequestConflict, RequestStateCache
+from tools import RequestBudget, UserContext
+from request_state import (RequestCapacityError, RequestConflict, RequestDeadlineExceeded,
+                           RequestReleased, RequestStateCache)
 
 
 # FastAPI 1.x 推荐 lifespan 取代 on_event：在应用启动/关闭时跑一段代码（= Spring 的 @PostConstruct）
@@ -72,6 +73,10 @@ class ChatResp(BaseModel):
 _request_states = RequestStateCache(c.REQUEST_CACHE_TTL_SECONDS, c.REQUEST_CACHE_MAX_ENTRIES)
 
 
+def _new_deadline() -> RequestBudget:
+    return RequestBudget(c.AGENT_REQUEST_BUDGET_SECONDS)
+
+
 @app.post("/agent/chat")
 def chat(req: ChatReq, x_internal_token: str | None = Header(default=None)):
     # 这里是 Java -> Python 的服务间入口。userId 由 Java 解析 JWT 后传入，
@@ -86,11 +91,15 @@ def chat(req: ChatReq, x_internal_token: str | None = Header(default=None)):
         return ChatResp(reply="AI 服务未配置 DEEPSEEK_API_KEY，请在 python-agent/.env 中配置后重启。",
                         toolCalls=[], outcome="unknown")
     request_id = req.requestId or uuid.uuid4().hex
+    deadline = _new_deadline()
     if req.requestId is None:
         # 调用方没有可复用的 ID，只保留本次工具执行事实，不占用跨请求缓存。
-        return _run_chat(req, UserContext(req.userId, request_id))
+        return _run_chat(req, UserContext(req.userId, request_id, deadline=deadline))
     try:
-        with _request_states.lease(req.userId, request_id, req.sessionId, req.message) as state:
+        with _request_states.lease(req.userId, request_id, req.sessionId, req.message,
+                                   remaining=deadline.remaining()) as state:
+            # 每次重试获得新的整轮期限，但同一 context 的工单事实和冻结载荷保留。
+            state.context.deadline = deadline
             if state.response is not None and state.response.outcome == "completed":
                 return state.response
             state.response = _run_chat(req, state.context)
@@ -98,7 +107,10 @@ def chat(req: ChatReq, x_internal_token: str | None = Header(default=None)):
     except RequestConflict:
         return ChatResp(reply="该请求 ID 已绑定原会话和原消息，不能用于修改后的诉求；请先核对原请求结果。",
                         toolCalls=[], outcome="unknown")
-    except RequestCapacityError:
+    except RequestReleased:
+        return ChatResp(reply="原只读请求结果已超过本地保留容量，无法完整回放；请使用新的请求 ID 重新发起查询。",
+                        toolCalls=[], outcome="completed")
+    except (RequestCapacityError, RequestDeadlineExceeded):
         return ChatResp(reply="当前请求较多，请保留本次请求 ID，稍后重试。",
                         toolCalls=[], outcome="unknown")
 
@@ -121,17 +133,8 @@ def _run_chat(req: ChatReq, context: UserContext) -> ChatResp:
             return _resp(f"工单已登记，工单号 {context.ticket_no}。请等待商家核实，登记不代表退款完成。",
                          ["create_ticket"], "completed")
         return _resp("AI 服务暂时不可用，操作结果需核对，请保留请求 ID。", [], "unknown")
-    if context.write_result_unknown:
-        # 此时模型即使输出了“已创建”，也不能覆盖工具记录的未知状态。
-        return _resp("工单提交结果暂时无法确认。请保留请求 ID，先核对原工单结果再重试。",
-                     tool_calls, "unknown")
-    if context.ticket_no:
-        reply = f"工单已登记，工单号 {context.ticket_no}。请等待商家核实，登记不代表退款完成。"
-    elif context.ticket_error or "create_ticket" in tool_calls:
-        reply = context.ticket_error or "本次未能登记工单，请核对类别、诉求内容及关联订单后再试。"
-    elif context.order_access_denied:
-        reply = "无法查看该订单，请核对订单号并确认是当前账户的订单。"
-    return _resp(reply, tool_calls, "completed")
+    reply, outcome = agent_module.adjudicate_reply(reply, tool_calls, context)
+    return _resp(reply, tool_calls, outcome)
 
 
 @app.get("/health")

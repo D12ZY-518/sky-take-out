@@ -17,7 +17,8 @@
 import re
 from dataclasses import dataclass, field   # dataclass = 自动生成构造器/getter 的 Lombok @Data 平替
 from threading import Lock
-from typing import Annotated
+from time import monotonic
+from typing import Annotated, Any
 from uuid import uuid4
 
 import httpx                        # Python 界最常用的 HTTP 客户端（类比 Java 的 HttpClient/OkHttp）
@@ -36,10 +37,28 @@ import faq_rag                       # RAG 检索模块（lazy import 已在 faq
 #
 # 【数据流】main.py 收到请求里的 userId → agent.run() 包成 UserContext →
 #   → LangChain 执行工具时把它塞进 runtime.context → 工具函数里 runtime.context.user_id 取出。
+class RequestBudget:
+    """单调时钟预算；每次 HTTP 请求或同 ID 重试独立创建，不共享给其他请求。"""
+
+    def __init__(self, seconds: float, clock=monotonic):
+        if seconds <= 0:
+            raise ValueError("request budget must be positive")
+        self.started_at = clock()
+        self.deadline = self.started_at + seconds
+        self._clock = clock
+
+    def remaining(self) -> float:
+        return max(0.0, self.deadline - self._clock())
+
+    def expired(self) -> bool:
+        return self.remaining() <= 0
+
+
 @dataclass
 class UserContext:
     user_id: int   # 当前登录用户 id，由代码注入，模型不可见。必填字段（不写默认值=构造时必须传）
     request_id: str = ""  # 同一用户发送动作的幂等键，模型不可见；仅写工具使用
+    deadline: Any = None  # 不进入检查点的本轮截止时间；重试刷新它但保留写入事实
     # 仅属于本次请求的执行事实；工具写入、HTTP 层读取，不能由模型文案决定。
     write_result_unknown: bool = False
     ticket_no: str | None = None
@@ -54,6 +73,13 @@ class UserContext:
         # 不进入模型参数或会话检查点。锁覆盖 HTTP 请求，避免两个调用互相覆盖写入事实。
         self._ticket_lock = Lock()
         self._ticket_payload: dict | None = None
+        # 实际发出过POST的预算边界。同一agent run内禁止未知写入再次提交；
+        # 新HTTP重试会替换deadline，允许用原requestId做一次幂等取回。
+        self._ticket_posted_budget: object | None = None
+        self._ticket_posted = False
+        # 每次agent.run由入口刷新；直接工具调用/显式重试可为None，保留幂等取回契约。
+        self._ticket_run_token: object | None = None
+        self._ticket_posted_run: object | None = None
 
 # 订单状态码 → 中文（字典 = Java 的 Map.of(...)；含义与 Java Orders 实体常量保持一致）
 STATUS_TEXT = {1: "待付款", 2: "待接单", 3: "已接单", 4: "派送中", 5: "已完成", 6: "已取消"}
@@ -103,6 +129,28 @@ def _valid_order_number(order_number) -> bool:
 def _business_message(body: dict, fallback: str) -> str:
     message = body.get("msg")
     return message if isinstance(message, str) and message.strip() else fallback
+
+
+def _remaining(context: UserContext | None) -> float | None:
+    deadline = getattr(context, "deadline", None)
+    if deadline is None:
+        return None
+    return deadline.remaining()
+
+
+def _java_options(context: UserContext | None) -> dict:
+    """单次调用取原上限与剩余预算的较小值，不修改共享 httpx 配置。"""
+    options = dict(_JAVA_HTTP_OPTIONS)
+    remaining = _remaining(context)
+    if remaining is not None:
+        timeout = _TIMEOUT
+        options["timeout"] = httpx.Timeout(
+            connect=min(timeout.connect, remaining),
+            read=min(timeout.read, remaining),
+            write=min(timeout.write, remaining),
+            pool=min(timeout.pool, remaining),
+        )
+    return options
 
 
 def _response_body(response) -> dict:
@@ -184,7 +232,7 @@ def query_orders(status: Annotated[int, Field(strict=True, ge=1, le=6)] | None =
         if status is not None:
             params["status"] = status
         resp = httpx.get(f"{c.JAVA_BASE_URL}/internal/orders",
-                         params=params, **_JAVA_HTTP_OPTIONS)
+                         params=params, **_java_options(context))
         resp.raise_for_status()          # 4xx/5xx 抛异常（= Java HttpClient 的响应码检查）
         body = _response_body(resp)      # 检查统一响应体，畸形响应不能被当作明确的业务拒绝
         if body.get("code") != 1:        # Java 统一返回体 code=1 才是业务成功
@@ -235,7 +283,7 @@ def query_order_detail(order_number: Annotated[str, Field(pattern=r"^[A-Za-z0-9_
     # Java 端约定：404=订单不存在 / 403=不是本人的单，Python 按状态码区分话术（两道闸语义一致）
     try:
         resp = httpx.get(f"{c.JAVA_BASE_URL}/internal/orders/{order_number}",
-                         params={"userId": uid}, **_JAVA_HTTP_OPTIONS)
+                         params={"userId": uid}, **_java_options(context))
         if resp.status_code == 404:
             return "没有这张订单，请核对订单号。"
         if resp.status_code == 403:
@@ -282,13 +330,49 @@ def create_ticket(category: Annotated[str, Field(min_length=1, max_length=32)],
     payload = {"userId": context.user_id, "category": category, "content": content,
                "orderNumber": order_number, "requestId": request_id}   # Java DTO 驼峰命名
 
-    with context._ticket_lock:
+    lock_acquired = False
+    try:
+        remaining = _remaining(context)
+        if remaining is None:
+            context._ticket_lock.acquire()
+            lock_acquired = True
+        elif remaining > 0:
+            lock_acquired = context._ticket_lock.acquire(timeout=remaining)
+        if not lock_acquired:
+            # 等待期间另一线程可能已经拿到明确结果；不能用等待超时覆盖它。
+            if context.ticket_no and not context.write_result_unknown:
+                return _ticket_confirmation(context.ticket_no, category)
+            if context.ticket_error and not context.write_result_unknown:
+                return context.ticket_error
+            # 拿不到锁通常意味着并发调用已经发出 POST（见 _submit_ticket 防重放短路）。
+            # 只有同轮已实际发出但无回执时才是“未知”；本线程尚未发出写请求时，
+            # 不能凭空写入 unknown，也不能留下冻结载荷。
+            if not (context._ticket_posted and context._ticket_posted_run is context._ticket_run_token):
+                return "工单结果仍在核对中，本轮等待时间已用尽；请保留请求 ID，稍后用原诉求重试。"
+            context.write_result_unknown = True
+            return "工单结果仍在核对中，本轮等待时间已用尽；请保留请求 ID，稍后用原诉求重试。"
         if context._ticket_payload is not None and context._ticket_payload != payload:
             return _ticket_rejection(context, "同一请求只能登记同一条工单诉求，请勿更改已提交的类别、内容或订单号；如需重试请使用原参数。")
         if context.ticket_no:
             return _ticket_confirmation(context.ticket_no, category)
+        if (context.write_result_unknown and context._ticket_posted
+                and context._ticket_run_token is not None
+                and context._ticket_posted_run is context._ticket_run_token):
+            # 同一agent run已经实际发出写请求且没有可信回执。模型再次调用工具
+            # 不能变成第二次POST；新的HTTP重试边界才允许按原requestId幂等取回。
+            return "工单提交结果暂时无法确认。请勿重复创建；系统可用同一请求标识重试并取回原工单号。"
+        remaining = _remaining(context)
+        if remaining is not None and remaining <= 0:
+            # 本轮预算已尽且从未发出 POST：不能伪称“写入结果未知”。
+            # 同一 UserContext 仍在内存中，保留 requestId/载荷供下一轮原样重发即可；
+            # 一旦置 unknown，裁决会先于真实回执把“尚未提交”误报成“提交结果无法确认”。
+            context._ticket_payload = payload.copy()
+            return "本轮处理时间已用尽，工单尚未提交；请保留请求 ID，稍后用原诉求重试。"
         context._ticket_payload = payload.copy()
         return _submit_ticket(payload, context)
+    finally:
+        if lock_acquired:
+            context._ticket_lock.release()
 
 
 def _ticket_confirmation(ticket_no: str, category: str) -> str:
@@ -318,9 +402,13 @@ def _submit_ticket(payload: dict, context: UserContext) -> str:
     # ---------- 分支 B：真实调 Java /internal/tickets，落库 customer_service_ticket 表 ----------
     previously_unknown = context.write_result_unknown
     context.write_result_unknown = True  # 发出写请求后，在收到明确结果前均视为未知
+    # 在httpx调用前标记：即使连接建立阶段抛出异常，也按“可能已提交”保守处理。
+    context._ticket_posted_budget = context.deadline
+    context._ticket_posted_run = context._ticket_run_token
+    context._ticket_posted = True
     try:
         resp = httpx.post(f"{c.JAVA_BASE_URL}/internal/tickets",
-                          json=payload, **_JAVA_HTTP_OPTIONS)   # json= 自动序列化并设 Content-Type
+                          json=payload, **_java_options(context))   # 单次超时，不改全局配置
         resp.raise_for_status()
         body = _response_body(resp)
         if body.get("code") != 1:
@@ -408,7 +496,7 @@ def query_ticket(limit: Annotated[int, Field(strict=True, ge=1, le=10)] = 5,
     # ---------- 分支 B：真实调 Java /internal/tickets（只读，按 user_id 过滤） ----------
     try:
         resp = httpx.get(f"{c.JAVA_BASE_URL}/internal/tickets",
-                         params={"userId": uid, "limit": limit}, **_JAVA_HTTP_OPTIONS)
+                         params={"userId": uid, "limit": limit}, **_java_options(context))
         resp.raise_for_status()
         body = _response_body(resp)
         if body.get("code") != 1:

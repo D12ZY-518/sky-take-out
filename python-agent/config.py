@@ -49,6 +49,8 @@ def _bounded_int(name: str, default: str, minimum: int) -> int:
 
 
 MODEL_TIMEOUT_SECONDS = _positive_float("MODEL_TIMEOUT_SECONDS", "30")
+# Java 整轮等待 60 秒；Python 在 55 秒内完成本地编排并预留返回余量。
+AGENT_REQUEST_BUDGET_SECONDS = _positive_float("AGENT_REQUEST_BUDGET_SECONDS", "55")
 MODEL_MAX_RETRIES = _bounded_int("MODEL_MAX_RETRIES", "0", 0)
 AGENT_RECURSION_LIMIT = _bounded_int("AGENT_RECURSION_LIMIT", "12", 2)
 AGENT_MEMORY_TTL_SECONDS = _positive_float("AGENT_MEMORY_TTL_SECONDS", "1800")

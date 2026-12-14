@@ -13,6 +13,7 @@
 #   tool_calls JSON、自己调度函数；create_agent 把这套循环全部内置，我们只声明"用什么模型、
 #   有哪些工具、遵守什么规则"。（类比：手写 JDBC vs MyBatis）
 from langchain.agents import create_agent        # LangChain 1.x 新 API；老教程的 AgentExecutor 已是过去式
+from langchain.agents.middleware import AgentMiddleware, ModelResponse
 from langchain_openai import ChatOpenAI          # OpenAI 协议客户端，配 base_url 即可连 DeepSeek
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
@@ -26,7 +27,8 @@ import uuid
 
 import config as c
 from managed_memory import ManagedMemorySaver
-from tools import UserContext, query_orders, query_order_detail, create_ticket, query_faq, query_ticket
+from tools import (RequestBudget, UserContext, query_orders, query_order_detail, create_ticket,
+                   query_faq, query_ticket)
 
 # 2. 系统提示词：给模型定身份 + 防幻觉铁律（= 手写版里注入的 system prompt，作用完全相同）。
 #    这 8 条是行为约束的"宪法"，尤其第 1、4、6、8 条：事实和能力只能来自工具返回，
@@ -62,14 +64,24 @@ _session_locks_guard = Lock()
 
 
 @contextmanager
-def _lock_session(thread_id: str):
+def _lock_session(thread_id: str, context: UserContext | None = None):
     with _session_locks_guard:
         lock = _session_locks.get(thread_id)
         if lock is None:
             lock = Lock()
             _session_locks[thread_id] = lock
-    with lock:
+    deadline = getattr(context, "deadline", None)
+    if deadline is None:
+        acquired = lock.acquire()
+    else:
+        remaining = deadline.remaining()
+        acquired = remaining > 0 and lock.acquire(timeout=remaining)
+    if not acquired:
+        raise TimeoutError("session lock wait exhausted the request budget")
+    try:
         yield
+    finally:
+        lock.release()
 
 
 def _build_checkpointer():
@@ -96,6 +108,27 @@ def _build_checkpointer():
     )
 
 
+class _RequestBudgetMiddleware(AgentMiddleware):
+    """按本轮上下文设置单次模型超时；确认工单后不再为总结调用模型。"""
+
+    def wrap_model_call(self, request, handler):
+        context = getattr(getattr(request, "runtime", None), "context", None)
+        deadline = getattr(context, "deadline", None)
+        if (deadline is not None and context is not None and context.ticket_no
+                and not context.write_result_unknown):
+            return ModelResponse(result=[AIMessage(
+                content=confirmed_ticket_reply(context.ticket_no))])
+        if deadline is not None:
+            remaining = deadline.remaining()
+            if remaining <= 0:
+                raise TimeoutError("request budget exhausted before model call")
+            request = request.override(model_settings={
+                **request.model_settings,
+                "timeout": min(c.MODEL_TIMEOUT_SECONDS, remaining),
+            })
+        return handler(request)
+
+
 def _get_agent():
     global _agent          # 声明要修改模块级变量 _agent（Python 里不改则不用写 global）
     if _agent is None:
@@ -113,6 +146,7 @@ def _get_agent():
                     ),
                     tools=_TOOLS,
                     system_prompt=SYSTEM_PROMPT,
+                    middleware=[_RequestBudgetMiddleware()],
                     checkpointer=_build_checkpointer(),
                     context_schema=UserContext,
                 )
@@ -216,6 +250,37 @@ def _reply_text(messages) -> str:
     return reply.strip()
 
 
+def _has_trusted_receipt(context: UserContext) -> bool:
+    """上下文是否已记录工具侧的可信业务事实（足以越过空模型正文）。"""
+    return bool(context.ticket_no or context.ticket_error
+                or context.write_result_unknown or context.order_access_denied)
+
+
+def _graph_finished_cleanly(messages) -> bool:
+    """图是否结束在一条无待处理工具调用的最终 AI 消息上（排除中断/未完成轮次）。"""
+    if not messages:
+        return False
+    final = messages[-1]
+    return final.type == "ai" and not getattr(final, "tool_calls", None)
+
+
+def confirmed_ticket_reply(ticket_no: str) -> str:
+    return f"工单已登记，工单号 {ticket_no}。请等待商家核实，登记不代表退款完成。"
+
+
+def adjudicate_reply(model_reply: str, tool_calls: list[str], context: UserContext) -> tuple[str, str]:
+    """按工具事实而不是模型措辞决定用户可见结果，HTTP 与图记忆共用此规则。"""
+    if context.write_result_unknown:
+        return "工单提交结果暂时无法确认。请保留请求 ID，先核对原工单结果再重试。", "unknown"
+    if context.ticket_no:
+        return confirmed_ticket_reply(context.ticket_no), "completed"
+    if context.ticket_error or "create_ticket" in tool_calls:
+        return context.ticket_error or "本次未能登记工单，请核对类别、诉求内容及关联订单后再试。", "completed"
+    if context.order_access_denied:
+        return "无法查看该订单，请核对订单号并确认是当前账户的订单。", "completed"
+    return model_reply, "completed"
+
+
 def _repair_interrupted_tool_calls(graph, config):
     """新用户轮开始前补齐中断调用的协议回执，保留已有真实结果且不恢复旧工具。"""
     if not isinstance(graph, CompiledStateGraph):
@@ -255,6 +320,27 @@ def _repair_interrupted_tool_calls(graph, config):
                            as_node="tools")
 
 
+def _current_turn_tool_calls(messages) -> list[str]:
+    last_human = max((i for i, item in enumerate(messages) if item.type == "human"), default=-1)
+    return [item.name for item in messages[last_human + 1:]
+            if item.type == "tool" and isinstance(item.name, str) and item.name]
+
+
+def _correct_final_checkpoint(graph, run_config, messages, reply: str, corrected: bool) -> None:
+    """在压缩前按原消息 ID 替换最终文案；只更新消息通道，不调度模型或工具。"""
+    if not corrected or not isinstance(graph, CompiledStateGraph) or not messages:
+        return
+    final = messages[-1]
+    if (final.type != "ai" or getattr(final, "tool_calls", None)
+            or not getattr(final, "id", None)):
+        return
+    replacement = AIMessage(id=final.id, content=reply, additional_kwargs=final.additional_kwargs,
+                            response_metadata=getattr(final, "response_metadata", {}),
+                            usage_metadata=getattr(final, "usage_metadata", None),
+                            name=getattr(final, "name", None))
+    graph.update_state(run_config, {"messages": [replacement]})
+
+
 def run(user_id: int, session_id: str, message: str, request_id: str | None = None,
         context: UserContext | None = None) -> tuple[str, list[str]]:
     """跑一轮对话。
@@ -270,7 +356,10 @@ def run(user_id: int, session_id: str, message: str, request_id: str | None = No
     effective_context = context if context is not None else UserContext(
         user_id=user_id, request_id=request_id or uuid.uuid4().hex)
     thread_id = f"user-{user_id}:{session_id}"
-    with _lock_session(thread_id):
+    # 每次图执行都是独立重试边界：同一次invoke内模型再次调工具不得重放未知POST，
+    # 下一次HTTP/agent.run可携带原requestId进行幂等取回。
+    effective_context._ticket_run_token = object()
+    with _lock_session(thread_id, effective_context):
         graph = _get_agent()
         run_config = {"configurable": {"thread_id": thread_id},
                       "recursion_limit": c.AGENT_RECURSION_LIMIT,
@@ -286,17 +375,24 @@ def run(user_id: int, session_id: str, message: str, request_id: str | None = No
                     context=effective_context,
                     config=run_config,
                 )
+                messages = result["messages"]
+                # 只统计最后一条 HumanMessage 之后的工具，避免把历史轮次算进本轮。
+                tool_calls = _current_turn_tool_calls(messages)
+                # R3-09: 图已正常结束（末条为无 tool_calls 的 AI）且工具已记录可信业务
+                # 回执时，即使模型末条正文为空，也必须先按真实回执裁决。普通空答、纯
+                # 推理块、图中断（末条非 AI 或仍有待处理工具）仍走 _reply_text 的异常语义。
+                if _has_trusted_receipt(effective_context) and _graph_finished_cleanly(messages):
+                    model_reply = ""   # 正文不可信，交由 adjudicate_reply 用真实回执裁决
+                    reply, _ = adjudicate_reply(model_reply, tool_calls, effective_context)
+                    # 图末条仍为空时把真实回执写回检查点，保证 HTTP、检查点和下一轮一致。
+                    _correct_final_checkpoint(graph, run_config, messages, reply,
+                                              corrected=True)
+                else:
+                    model_reply = _reply_text(messages)
+                    reply, _ = adjudicate_reply(model_reply, tool_calls, effective_context)
+                    _correct_final_checkpoint(graph, run_config, messages, reply,
+                                              corrected=reply != model_reply)
             finally:
                 if managed:
                     store.compact(thread_id)
-    messages = result["messages"]
-    # ⑤⑥ 走完后 messages 里是完整轨迹，形如：
-    #   [HumanMessage(用户), AIMessage(带tool_calls), ToolMessage(工具结果),
-    #    AIMessage(带tool_calls), ToolMessage(工具结果), ..., AIMessage(最终回复)]
-    # checkpointer 会把历史轮次也放在 messages 中；只看最后一条 HumanMessage 之后的工具结果。
-    # 否则第二轮会把第一轮的 query_orders 错报为本轮调用，污染前端展示和调用次数统计。
-    last_human = max((i for i, m in enumerate(messages) if m.type == "human"), default=-1)
-    tool_calls = [m.name for m in messages[last_human + 1:]
-                  if m.type == "tool" and isinstance(m.name, str) and m.name]
-    reply = _reply_text(messages)
     return reply, tool_calls
