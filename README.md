@@ -1,5 +1,8 @@
 # 苍穹外卖 (Sky Take-Out)
 
+> **[查看禾巷售后 Agent 与工单系统 →](https://github.com/D12ZY-518/sky-take-out/tree/codex/agent-showcase#readme)**  
+> 展示分支提供 Java 与 Python 的调用流程、工单超时重试示例、源码导读及本地启动步骤。当前 `main` 分支保留原课程后端。
+
 > 一个基于 Spring Boot 的餐饮外卖后端系统，包含管理端和用户端两套接口。
 
 ## 🖥️ 项目展示
